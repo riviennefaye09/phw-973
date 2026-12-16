@@ -12,7 +12,6 @@ import {
   normalizeRules,
   groupOfSection,
   pickCurrent,
-  normalizeHome,
   previewText,
   coverOf,
   findGuide,
@@ -21,15 +20,10 @@ import {
   sectionText,
   searchGuides,
 } from "../src/lib/content";
-import {
-  buildCommentTree,
-  countComments,
-  cleanCommentBody,
-  cleanAuthor,
-} from "../src/lib/comments";
 import { validGuideDoc } from "../src/lib/validate";
 import { contentHash, mapTranslations } from "../src/lib/translate-walk";
-import type { FlatComment, GuideDoc } from "../src/lib/types";
+import { embedSource, type Embed } from "../src/lib/embed";
+import type { GuideDoc } from "../src/lib/types";
 
 /* ---- pickCurrent: which section is the reader in? ---- */
 const S = [{ id: "a", top: -500 }, { id: "b", top: -100 }, { id: "c", top: 400 }];
@@ -119,15 +113,34 @@ assert.ok(!validGuideDoc({ sections: [] }), "the old flat shape is no longer acc
 assert.ok(!validGuideDoc({ groups: [{ title: "no sections array" }] }), "a topic must carry a sections list");
 assert.ok(validGuideDoc({ groups: [] }), "an empty guide is still a valid document");
 
-/* ---- normalizeHome: partial DB rows must never render a blank page ---- */
-const home = normalizeHome(null);
-assert.ok(home.hero.title.length, "a missing row still gets a hero title");
-assert.equal(home.whatWeDo.cards.length, 3, "default cards survive an empty row");
+/* ---- video embeds: page links become in-page players ---- */
+const embKind = (url: string): Embed["kind"] => embedSource(url)!.kind;
+assert.equal(embedSource(""), null, "an empty link is rejected");
+assert.equal(embedSource("not a url"), null, "garbage is rejected");
+assert.equal(embedSource("ftp://files.example.com/a.mp4"), null, "non-http schemes are rejected");
 
-const partial = normalizeHome({ hero: { title: "New" }, join: { facts: [{ term: "A", detail: "B" }] } });
-assert.equal(partial.hero.title, "New", "an edited field wins");
-assert.equal(partial.hero.sub, "Alliance Family", "an untouched field keeps its default");
-assert.equal(partial.join.facts.length, 1, "a nested array can be replaced wholesale");
+assert.equal(embKind("https://www.youtube.com/watch?v=abc123XYZ"), "youtube", "a watch link embeds");
+assert.equal(
+  embedSource("https://www.youtube.com/watch?v=abc123XYZ")?.src,
+  "https://www.youtube-nocookie.com/embed/abc123XYZ",
+  "the watch id becomes the embed id"
+);
+assert.equal(embKind("https://youtu.be/AbC-xYz"), "youtube", "a youtu.be short link embeds");
+assert.equal(embKind("https://m.youtube.com/watch?v=id1"), "youtube", "mobile hosts embed too");
+assert.equal(embKind("https://youtube.com/shorts/zz"), "youtube", "shorts embed");
+assert.equal(embKind("https://www.youtube.com/embed/zz"), "youtube", "an embed link is recognized");
+assert.equal(embKind("https://vimeo.com/123456789"), "vimeo", "vimeo embeds");
+assert.equal(embKind("https://www.vimeo.com/123456789/slug"), "vimeo", "vimeo with a slug embeds");
+assert.equal(embKind("https://dailymotion.com/video/xyzq"), "dailymotion", "dailymotion embeds");
+assert.equal(embKind("https://dai.ly/xyzq"), "dailymotion", "dai.ly short link embeds");
+assert.equal(embKind("https://twitch.tv/videos/123456"), "twitch", "a twitch broadcast embeds");
+assert.equal(embKind("https://www.twitch.tv/somechannel"), "twitch", "a twitch channel embeds");
+const tw = embedSource("https://www.twitch.tv/videos/123", "phw.example.com");
+assert.ok(tw && tw.kind === "twitch" && tw.src.includes("parent=phw.example.com"), "twitch gets its parent domain");
+assert.equal(embKind("https://cdn.example.com/clip.mp4"), "file", "an mp4 link becomes a video element");
+assert.equal(embKind("https://cdn.example.com/clip.MP4"), "file", "file extension check ignores case");
+assert.equal(embKind("https://example.com/anything-else"), "page", "an unknown https link is framed as a page");
+assert.equal(embKind("http://example.com/x"), "page", "plain http is allowed and framed");
 
 /* ---- guide cards: blurb and cover fall back to the content ---- */
 assert.equal(previewText({ blocks: [{ type: "text", html: "Hello <strong>all</strong>" }] }), "Hello all", "the blurb strips markup");
@@ -177,28 +190,6 @@ assert.equal(searchGuides(searchDoc, "cavalry city").length, 0, "words in differ
 assert.equal(searchGuides(searchDoc, "farm").length, 2, "a match is returned from every category, not just one");
 assert.ok(sectionText(searchDoc.groups[1].sections[0]).includes("archers"), "sectionText flattens lists");
 assert.ok(!sectionText(searchDoc.groups[0].sections[0]).includes("<strong>"), "sectionText strips markup");
-
-/* ---- comments: flat rows become a nested, ordered thread ---- */
-const flat: FlatComment[] = [
-  { id: "1", parentId: null, author: "A", body: "root", hearts: 2, createdAt: "2024-01-01T00:00:00Z" },
-  { id: "2", parentId: "1", author: "B", body: "reply", hearts: 0, createdAt: "2024-01-03T00:00:00Z" },
-  { id: "3", parentId: null, author: "C", body: "second root", hearts: 0, createdAt: "2024-01-02T00:00:00Z" },
-];
-const tree = buildCommentTree(flat);
-assert.equal(tree.length, 2, "two roots");
-assert.equal(tree[0].id, "1", "roots are ordered by time");
-assert.equal(tree[0].replies.length, 1, "a reply nests under its parent");
-assert.equal(tree[0].replies[0].id, "2", "the reply is the right one");
-assert.equal(countComments(tree), 3, "replies are counted too");
-
-const orphan = buildCommentTree([{ id: "x", parentId: "gone", author: "A", body: "b", hearts: 0, createdAt: "2024-01-01T00:00:00Z" }]);
-assert.equal(orphan.length, 1, "a reply to a missing parent becomes a root rather than vanishing");
-assert.equal(buildCommentTree([]).length, 0, "no comments, no thread");
-
-assert.equal(cleanCommentBody("  hello \n\n\n\nworld  "), "hello\n\nworld", "blank lines are collapsed and trimmed");
-assert.equal(cleanCommentBody("x".repeat(5000)).length, 4000, "the body length is capped");
-assert.equal(cleanAuthor("   "), "Anonymous", "an empty name is not allowed");
-assert.equal(cleanAuthor("  Big   Boss "), "Big Boss", "names are tidied");
 
 /* ---- content translation: only prose is touched, structure is preserved ---- */
 

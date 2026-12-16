@@ -36,7 +36,16 @@ export function normalizeDoc(
     g.sections = g.sections || [];
     for (const s of g.sections) s.blocks = s.blocks || [];
   }
+  // Pinned topics always lead the list (their first page); the rest keep their
+  // natural order. Stable, so documents without any pinned topic are untouched.
+  pinSort(doc.groups);
   return doc;
+}
+
+// Pinned groups stay at the top of the topic list (first page) no matter when
+// they were added; everything else keeps its natural order.
+export function pinSort<T extends { pinned?: boolean }>(items: T[]): T[] {
+  return items.sort((a, b) => (a.pinned === b.pinned ? 0 : a.pinned ? -1 : 1));
 }
 
 // The guide and the alliance-rules page share this document shape, so the same
@@ -83,6 +92,7 @@ export function previewText(
     if (b.type === "heading" && b.text) return clip(b.text, max);
     if (b.type === "list" && b.items.length) return clip(stripHtml(b.items[0]), max);
     if (b.type === "tip" && stripHtml(b.html)) return clip(stripHtml(b.html), max);
+    if (b.type === "embed" && stripHtml(b.caption || "")) return clip(stripHtml(b.caption || ""), max);
   }
   return "";
 }
@@ -121,6 +131,9 @@ export function sectionText(s: Pick<Section, "title" | "summary" | "blocks">): s
       case "table":
         parts.push(...(b.head || []).map(stripHtml));
         for (const row of b.rows || []) parts.push(...row.map(stripHtml));
+        break;
+      case "embed":
+        if (b.caption) parts.push(b.caption);
         break;
     }
   }
@@ -197,6 +210,7 @@ export const BLOCK_LABELS: Record<BlockType, string> = {
   choices: "Choice cards",
   figures: "Images",
   table: "Table",
+  embed: "Embed",
 };
 
 export const BLOCK_TYPES = Object.keys(BLOCK_LABELS) as BlockType[];
@@ -217,6 +231,8 @@ export function blankBlock(type: BlockType): Block {
       return { type, layout: "grid", items: [] };
     case "table":
       return { type, head: [], rows: [] };
+    case "embed":
+      return { type, url: "", caption: "" };
   }
 }
 
